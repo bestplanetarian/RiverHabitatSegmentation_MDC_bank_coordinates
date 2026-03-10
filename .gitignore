@@ -1,0 +1,46 @@
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+*.so
+*.egg-info/
+.pytest_cache/
+
+# Virtual envs
+.venv/
+venv/
+env/
+
+# Large local assets (do not commit)
+Trained_weight/
+Trained_weights/
+weights/
+test_images/
+
+# Generated outputs
+runs/
+superpixel_refinement/
+confusion_matrix/
+matrix_linegraph/
+test_log_results/
+
+# SNIC build artifacts
+SNIC-master/SNIC-master/snic_python_interface/*.o
+SNIC-master/SNIC-master/snic_python_interface/*.obj
+SNIC-master/SNIC-master/snic_python_interface/*.exp
+SNIC-master/SNIC-master/snic_python_interface/*.lib
+SNIC-master/SNIC-master/snic_python_interface/*.so
+SNIC-master/SNIC-master/snic_python_interface/*.pyd
+SNIC-master/SNIC-master/snic_python_interface/Release/
+SNIC-master/SNIC-master/snic_python_interface/__pycache__/
+SNIC-master/SNIC-master/snic_python_interface/temp/
+
+# Local notes
+memory.md

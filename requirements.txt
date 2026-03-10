@@ -1,0 +1,12 @@
+numpy
+torch>=1.1.0
+torchvision>=0.3.0
+Pillow
+matplotlib
+scipy
+opencv-python
+scikit-learn
+pyyaml
+cffi
+tqdm
+ninja
