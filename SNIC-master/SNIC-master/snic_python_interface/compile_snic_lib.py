@@ -1,21 +1,35 @@
+from pathlib import Path
+import os
+import sys
+
 from cffi import FFI
 
+
+SOURCE_DIR = Path(__file__).resolve().parent
+
+
+def _extra_compile_args():
+    if sys.platform == "win32":
+        return ["/O2"]
+    return ["-O3", "-ffast-math"]
+
+
 def compile_sniclib():
-	ffibuilder = FFI()
+    os.chdir(SOURCE_DIR)
 
-	ffibuilder.cdef(open("snic.h").read())
+    ffibuilder = FFI()
+    ffibuilder.cdef((SOURCE_DIR / "snic.h").read_text(encoding="utf-8"))
 
-	ffibuilder.set_source(
-		"_snic",
-		r"""
-			#include "snic.h"
-		""",
-		sources=["snic.c"],
-		library_dirs=['.'],
-		extra_compile_args=['-O3', '-march=native', '-ffast-math'])
+    ffibuilder.set_source(
+        "_snic",
+        '#include "snic.h"',
+        sources=[str(SOURCE_DIR / "snic.c")],
+        include_dirs=[str(SOURCE_DIR)],
+        extra_compile_args=_extra_compile_args(),
+    )
 
-	ffibuilder.compile(verbose=True)
-
+    ffibuilder.compile(verbose=True)
 
 
-compile_sniclib()
+if __name__ == "__main__":
+    compile_sniclib()

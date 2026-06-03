@@ -39,7 +39,8 @@ class SubstrateSegmentation(SegmentationDataset):
         self.masks = []
         self._classes = [0, 1, 2, 3, 4]
 
-        names = self._resolve_filenames(repo_root, split, split_file_arg, image_dir)
+        use_directory_listing = bool(images_dir_arg) and not split_file_arg
+        names = self._resolve_filenames(repo_root, split, split_file_arg, image_dir, use_directory_listing)
 
         for name in names:
             image_path = image_dir / name
@@ -60,13 +61,17 @@ class SubstrateSegmentation(SegmentationDataset):
         self.class_labels = self._precompute_class_labels() if self.mode != 'test' else [0] * len(self.images)
         print(f'Found {len(self.images)} images in {image_dir}')
 
-    def _resolve_filenames(self, repo_root: Path, split: str, split_file_arg, image_dir: Path):
+    def _resolve_filenames(self, repo_root: Path, split: str, split_file_arg, image_dir: Path, use_directory_listing: bool = False):
         if split_file_arg:
             split_path = Path(split_file_arg).resolve()
             if not split_path.is_file():
                 raise FileNotFoundError(f"split_file not found: {split_path}")
             with split_path.open('r', encoding='utf-8') as f:
                 return [line.strip() for line in f if line.strip()]
+
+        if use_directory_listing:
+            valid_ext = {'.png', '.jpg', '.jpeg', '.tif', '.tiff', '.bmp'}
+            return [p.name for p in sorted(image_dir.iterdir()) if p.is_file() and p.suffix.lower() in valid_ext]
 
         split_dir = repo_root / 'text_file' / 'spliting'
         split_map = {

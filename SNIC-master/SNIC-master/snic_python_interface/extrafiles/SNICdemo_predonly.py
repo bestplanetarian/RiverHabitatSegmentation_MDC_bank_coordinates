@@ -12,8 +12,8 @@ aggregate metrics (confusion matrix, per-class P/R/F1/F2, overall accuracy).
 Assumptions / repository layout
 -------------------------------
 This script assumes it lives inside a repository where:
-- runs/<exp_name> contains raw predictions named: <image>.png -> <image>_raw.png
-- test_images/label_removed_images contains test grayscale .png images
+- runs/<exp_name> contains raw predictions named: <image_stem>_raw.png
+- the input image folder contains grayscale test images in supported raster formats
 - test_images/label_removed_labels contains grayscale label masks (0=background)
 - superpixel_refinement/<exp_name> will be created for outputs
 
@@ -49,16 +49,27 @@ Image.MAX_IMAGE_PIXELS = None  # allow very large images
 DEFAULT_NUM_SUPERPIXELS = 3000
 DEFAULT_COMPACTNESS = 1.0
 DEFAULT_DO_RGB_TO_LAB = False  # SNIC supports Lab if the image is 3-channel
+DEFAULT_SNIC_DOWNSCALE = 4
+DEFAULT_REFINEMENT_TILE_SIZE = 0
+UPSAMPLE_REFINED_TO_INPUT = os.getenv("SEgSP_UPSAMPLE_REFINED_TO_INPUT", "").strip().lower() in {"1", "true", "yes", "y"}
 
 # Class IDs used in your pipeline (background = 0)
-LABELS_TO_INCLUDE = [1, 2, 3, 4]
+LABELS_TO_INCLUDE = [1, 2, 3, 4, 5]
+CLASS_NAMES = {
+    1: "Shadow",
+    2: "Fine",
+    3: "Boulder",
+    4: "Rocky Fine",
+    5: "Bank",
+}
+SUPPORTED_IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp"}
 
 
 # -----------------------------
 # Utility functions
 # -----------------------------
-def segment_snic(
-    img_path: str | Path,
+def _segment_snic_pil(
+    img: Image.Image,
     num_superpixels: int = DEFAULT_NUM_SUPERPIXELS,
     compactness: float = DEFAULT_COMPACTNESS,
     do_rgb_to_lab: bool = DEFAULT_DO_RGB_TO_LAB,
@@ -71,7 +82,7 @@ def segment_snic(
     -----
     Your original code:
     - Loads image in grayscale ("L")
-    - Downscales by 4× for speed
+    - Downscales by 4x for speed
     - Replicates to 3 channels before SNIC (Image.merge("RGB", ...))
 
     Returns
@@ -81,7 +92,7 @@ def segment_snic(
     numlabels : int
         Number of superpixel labels returned by SNIC.
     """
-    img = Image.open(str(img_path)).convert("L")
+    img = img.convert("L")
 
     if downscale and downscale > 1:
         new_size = (img.width // downscale, img.height // downscale)
@@ -107,6 +118,40 @@ def segment_snic(
     _ = timer() - start  # available for optional logging
 
     return labels, int(numlabels[0])
+
+
+def segment_snic(
+    img_path: str | Path,
+    num_superpixels: int = DEFAULT_NUM_SUPERPIXELS,
+    compactness: float = DEFAULT_COMPACTNESS,
+    do_rgb_to_lab: bool = DEFAULT_DO_RGB_TO_LAB,
+    downscale: int = 4,
+) -> tuple[np.ndarray, int]:
+    img = Image.open(str(img_path)).convert("L")
+    return _segment_snic_pil(
+        img,
+        num_superpixels=num_superpixels,
+        compactness=compactness,
+        do_rgb_to_lab=do_rgb_to_lab,
+        downscale=downscale,
+    )
+
+
+def segment_snic_array(
+    img_array: np.ndarray,
+    num_superpixels: int = DEFAULT_NUM_SUPERPIXELS,
+    compactness: float = DEFAULT_COMPACTNESS,
+    do_rgb_to_lab: bool = DEFAULT_DO_RGB_TO_LAB,
+    downscale: int = 4,
+) -> tuple[np.ndarray, int]:
+    img = Image.fromarray(img_array.astype(np.uint8), mode="L")
+    return _segment_snic_pil(
+        img,
+        num_superpixels=num_superpixels,
+        compactness=compactness,
+        do_rgb_to_lab=do_rgb_to_lab,
+        downscale=downscale,
+    )
 
 
 def make_exp_name(model_name: str, dataset: str = "substrate") -> str:
@@ -137,7 +182,63 @@ def colorize_refined(refined: np.ndarray, raw_pred: np.ndarray) -> np.ndarray:
     rgb[np.logical_and(pred_mask, refined == 2)] = [0, 0, 255]
     rgb[np.logical_and(pred_mask, refined == 3)] = [0, 255, 255]
     rgb[np.logical_and(pred_mask, refined == 4)] = [255, 165, 0]
+    rgb[np.logical_and(pred_mask, refined == 5)] = [255, 255, 0]
     return rgb
+
+
+def make_overlay(base_gray: np.ndarray, refined_rgb: np.ndarray, valid_mask: np.ndarray, alpha: float = 0.45) -> np.ndarray:
+    """Blend the refined prediction over the grayscale source image."""
+    if base_gray.ndim != 2:
+        raise ValueError(f"Expected grayscale base image, got shape {base_gray.shape}")
+
+    base_rgb = np.repeat(base_gray[..., None], 3, axis=2).astype(np.uint8)
+    overlay = base_rgb.copy()
+    overlay[valid_mask] = np.clip(
+        (1.0 - alpha) * base_rgb[valid_mask].astype(np.float32) + alpha * refined_rgb[valid_mask].astype(np.float32),
+        0,
+        255,
+    ).astype(np.uint8)
+    return overlay
+
+
+def refine_tiled(
+    img_np: np.ndarray,
+    rawp_np: np.ndarray,
+    tile_size: int,
+    snic_downscale: int,
+) -> np.ndarray:
+    """Refine prediction tile-by-tile so large orthomosaic parts do not require a single massive SNIC run."""
+    height, width = rawp_np.shape
+    refined_full = np.zeros_like(rawp_np, dtype=np.uint8)
+
+    for y in range(0, height, tile_size):
+        for x in range(0, width, tile_size):
+            img_tile = img_np[y : y + tile_size, x : x + tile_size]
+            raw_tile = rawp_np[y : y + tile_size, x : x + tile_size]
+            if img_tile.size == 0 or raw_tile.size == 0:
+                continue
+
+            sp_map, _ = segment_snic_array(
+                img_tile,
+                num_superpixels=DEFAULT_NUM_SUPERPIXELS,
+                downscale=snic_downscale,
+            )
+            target_size = (sp_map.shape[1], sp_map.shape[0])
+            raw_small = cv2.resize(raw_tile, target_size, interpolation=cv2.INTER_NEAREST)
+            refined_small = doing_majority_voting.smooth_with_superpixel_mode(raw_small, sp_map).astype(np.uint8)
+
+            if refined_small.shape != raw_tile.shape:
+                refined_tile = cv2.resize(
+                    refined_small,
+                    (raw_tile.shape[1], raw_tile.shape[0]),
+                    interpolation=cv2.INTER_NEAREST,
+                )
+            else:
+                refined_tile = refined_small
+
+            refined_full[y : y + raw_tile.shape[0], x : x + raw_tile.shape[1]] = refined_tile
+
+    return refined_full
 
 
 def aggregate_metrics(all_gt: list[np.ndarray], all_pred: list[np.ndarray]) -> None:
@@ -162,8 +263,9 @@ def aggregate_metrics(all_gt: list[np.ndarray], all_pred: list[np.ndarray]) -> N
         f1 = 2 * precision * recall / (precision + recall + 1e-6)
         f2 = 5 * precision * recall / (4 * precision + recall + 1e-6)
 
+        class_name = CLASS_NAMES.get(label, f"cls{label}")
         print(
-            f"Aggregate cls{label} → "
+            f"Aggregate {class_name} -> "
             f"P: {precision:.4f}, R: {recall:.4f}, F1: {f1:.4f}, F2: {f2:.4f}"
         )
 
@@ -174,7 +276,7 @@ def aggregate_metrics(all_gt: list[np.ndarray], all_pred: list[np.ndarray]) -> N
 
 
 def main() -> None:
-    """Run refinement over all .png files in the test image folder."""
+    """Run refinement over all supported test images in the input folder."""
     script_path = Path(__file__).resolve()
     repo_root = None
     for parent in script_path.parents:
@@ -196,6 +298,9 @@ def main() -> None:
     if PRED_ONLY:
         exp_name = exp_name + "_predonly"
 
+    snic_downscale = max(1, int(os.getenv("SEgSP_SNIC_DOWNSCALE", str(DEFAULT_SNIC_DOWNSCALE))))
+    refinement_tile_size = max(0, int(os.getenv("SEgSP_REFINEMENT_TILE_SIZE", str(DEFAULT_REFINEMENT_TILE_SIZE))))
+
     out_dir = (repo_root / "superpixel_refinement" / exp_name).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -207,18 +312,23 @@ def main() -> None:
     image_folder = Path(image_dir_env).resolve() if image_dir_env else (repo_root / "test_images" / "label_removed_images").resolve()
     gt_folder = Path(label_dir_env).resolve() if label_dir_env else (repo_root / "test_images" / "label_removed_labels").resolve()
 
-    test_filenames = sorted(f for f in os.listdir(image_folder) if f.lower().endswith(".png"))
-    if not test_filenames:
-        raise FileNotFoundError(f"No .png files found in: {image_folder}")
+    image_paths = [
+        p
+        for p in sorted(image_folder.iterdir())
+        if p.is_file() and p.suffix.lower() in SUPPORTED_IMAGE_EXTENSIONS
+    ]
+    if not image_paths:
+        raise FileNotFoundError(f"No supported image files found in: {image_folder}")
 
     all_gt: list[np.ndarray] = []
     all_pred: list[np.ndarray] = []
 
-    for test_filename in test_filenames:
-        img_path = image_folder / test_filename
+    for img_path in image_paths:
+        test_filename = img_path.name
+        output_stem = img_path.stem
         gt_path = gt_folder / test_filename
 
-        raw_pred_name = test_filename.replace(".png", "_raw.png")
+        raw_pred_name = f"{output_stem}_raw.png"
         raw_pred_path = pred_folder / raw_pred_name
 
         if not raw_pred_path.exists():
@@ -227,7 +337,6 @@ def main() -> None:
                 f"Expected naming: {test_filename} -> {raw_pred_name}"
             )
 
-        # Load
         img = Image.open(str(img_path)).convert("L")
         rawp = Image.open(str(raw_pred_path)).convert("L")
 
@@ -240,28 +349,46 @@ def main() -> None:
                 raise FileNotFoundError(f"Missing GT label: {gt_path}")
             gt_np = np.array(Image.open(str(gt_path)).convert("L"), dtype=np.uint8)
 
-        # Resize everything to 1/4 scale (matches original behavior)
-        h, w = rawp_np.shape
-        target_size = (w // 4, h // 4)
+        if refinement_tile_size > 0:
+            refined = refine_tiled(img_np, rawp_np, refinement_tile_size, snic_downscale)
+            rgb = colorize_refined(refined, rawp_np)
+            overlay = make_overlay(img_np, rgb, refined > 0)
+            gt_eval = gt_np
+        else:
+            sp_map, _ = segment_snic(
+                img_path,
+                num_superpixels=DEFAULT_NUM_SUPERPIXELS,
+                downscale=snic_downscale,
+            )
+            target_size = (sp_map.shape[1], sp_map.shape[0])
 
-        _img_small = np.array(Image.fromarray(img_np).resize(target_size, Image.BILINEAR))
-        rawp_small = cv2.resize(rawp_np, target_size, interpolation=cv2.INTER_NEAREST)
-        gt_small = cv2.resize(gt_np, target_size, interpolation=cv2.INTER_NEAREST) if gt_np is not None else None
+            img_small = np.array(Image.fromarray(img_np).resize(target_size, Image.BILINEAR))
+            rawp_small = cv2.resize(rawp_np, target_size, interpolation=cv2.INTER_NEAREST)
+            gt_small = cv2.resize(gt_np, target_size, interpolation=cv2.INTER_NEAREST) if gt_np is not None else None
+            refined_small = doing_majority_voting.smooth_with_superpixel_mode(rawp_small, sp_map).astype(np.uint8)
 
-        # Superpixels
-        sp_map, _ = segment_snic(img_path, num_superpixels=DEFAULT_NUM_SUPERPIXELS)
+            if UPSAMPLE_REFINED_TO_INPUT:
+                refined = cv2.resize(
+                    refined_small,
+                    (rawp_np.shape[1], rawp_np.shape[0]),
+                    interpolation=cv2.INTER_NEAREST,
+                )
+                rgb = colorize_refined(refined, rawp_np)
+                overlay = make_overlay(img_np, rgb, refined > 0)
+                gt_eval = gt_np
+            else:
+                refined = refined_small
+                rgb = colorize_refined(refined, rawp_small)
+                overlay = make_overlay(img_small, rgb, refined > 0)
+                gt_eval = gt_small
 
-        # Refine prediction via superpixel mode
-        refined = doing_majority_voting.smooth_with_superpixel_mode(rawp_small, sp_map)
+        Image.fromarray(refined.astype(np.uint8)).save(str(out_dir / f"{output_stem}_raw.png"))
+        Image.fromarray(rgb).save(str(out_dir / f"{output_stem}.png"))
+        Image.fromarray(overlay).save(str(out_dir / f"{output_stem}_overlay.png"))
 
-        # Save color visualization
-        rgb = colorize_refined(refined, rawp_small)
-        Image.fromarray(rgb).save(str(out_dir / test_filename))
-
-        # Metrics: include pixels where either GT or refined has a label
-        if not PRED_ONLY and gt_small is not None:
-            valid = (gt_small > 0) | (refined > 0)
-            y_true = gt_small[valid]
+        if not PRED_ONLY and gt_eval is not None:
+            valid = (gt_eval > 0) | (refined > 0)
+            y_true = gt_eval[valid]
             y_pred = refined[valid]
             all_gt.append(y_true)
             all_pred.append(y_pred)
@@ -272,4 +399,3 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
-

@@ -1,11 +1,11 @@
-name: seg_requirements
-dependencies:
-- python3
-- numpy
-- cuda
-- pip:
-  - Image
-  - tqdm
-  - requests
-  - pytorch 1.0
-  - torchvision
+deprecated: true
+replacement: README.md + setup_venv.ps1
+tested_python: "3.10.12"
+notes:
+  - This project no longer depends on a Conda environment.
+  - Create a virtual environment with python 3.10.x and install with pip.
+  - Install PyTorch separately for CPU or CUDA before installing requirements.txt.
+example_windows_cpu:
+  - powershell -ExecutionPolicy Bypass -File .\setup_venv.ps1 -TorchVariant cpu -CompileSnic
+example_windows_cuda:
+  - powershell -ExecutionPolicy Bypass -File .\setup_venv.ps1 -TorchVariant cu118 -CompileSnic
