@@ -1,0 +1,25 @@
+# configs/sonar/deeplabv3_eval.yaml
+
+# --- Core selections (what user chooses) ---
+model: deeplabv3
+backbone: resnet50
+dataset: sonar
+aux: false
+
+# --- Data (THIS is what you want to change often) ---
+# Use the same key name that parse_args/train.py expects.
+# Common names in awesome-seg repos are data_folder or data_root.
+data_folder: /home/swz45/Documents/Shiqilabelmodified/cropped_image/test_images
+
+# If your dataset loader needs mask/label dir too, add it (only if train.py supports it)
+# label_folder: /home/.../test_masks
+
+# --- Runtime ---
+workers: 4
+no_cuda: false
+local_rank: 0
+log_dir: ./runs/logs
+
+# --- Saving outputs ---
+save_pred: true
+pred_outdir: ./runs/pred_denseaspp_train2   # base folder; your eval.py appends model_backbone_dataset
